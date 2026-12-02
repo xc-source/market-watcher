@@ -1,0 +1,68 @@
+name: market-watcher
+
+on:
+  schedule:
+    # Every 10 min, Mon-Fri, 13:00-21:59 UTC (covers the US session in winter and
+    # summer; the script itself skips anything outside 9:30-16:05 ET).
+    # GitHub may delay scheduled runs by a few minutes at busy times.
+    - cron: "*/10 13-21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run even if the US market is closed"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Print the payload instead of waking Claude"
+        type: boolean
+        default: true
+  push:
+    paths: ["watcher/**", "tests/**", "requirements.txt"]
+
+concurrency:
+  group: market-watcher
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+
+  watch:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Restore watcher state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}
+          restore-keys: watcher-state-
+      - name: Run watcher
+        env:
+          CLAUDE_ROUTINE_ID: ${{ secrets.CLAUDE_ROUTINE_ID }}
+          CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python -m watcher.main $ARGS
+      - name: Save watcher state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}
